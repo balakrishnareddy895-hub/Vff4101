@@ -111,7 +111,7 @@ jobs:
           EOF
           fi
 
-      - name: Fix PremiumButton overloads in MainActivity.kt
+      - name: Fix PremiumButton in MainActivity.kt
         working-directory: ${{ steps.paths.outputs.root }}
         run: |
           python3 - << 'EOF'
@@ -120,6 +120,7 @@ jobs:
           p = pathlib.Path("app/src/main/java/com/vynzo/social/MainActivity.kt")
           src = p.read_text(encoding="utf-8")
 
+          # 1. Move onClick to the end of fun PremiumButton(...) with NO duplicate overload
           target = "fun PremiumButton("
           idx = src.find(target)
           if idx == -1:
@@ -159,32 +160,100 @@ jobs:
 
           onclick_params = [x for x in params if "onClick" in x]
           other_params = [x for x in params if "onClick" not in x]
+          new_sig = ", ".join(other_params + onclick_params)
+          src = src[:start] + new_sig + src[j - 1:]
 
-          trailing_sig = ", ".join(other_params + onclick_params)
-          orig_names = []
-          for part in other_params:
-              name = part.split(":")[0].strip()
-              orig_names.append(f"{name} = {name}")
-          overload_fn = (
-              f"@Composable\n"
-              f"fun PremiumButton({raw_params}) {{\n"
-              f"    PremiumButton({', '.join(orig_names)}, onClick = onClick)\n"
-              f"}}\n\n"
-          )
+          # 2. Fix any PremiumButton(..., { ... }, true/false) call (like line 1105)
+          # by converting positional `{ ... }, true` to `secondary = true, onClick = { ... }`
+          out = []
+          i = 0
+          n = len(src)
+          call_target = "PremiumButton("
+          while i < n:
+              c_idx = src.find(call_target, i)
+              if c_idx == -1:
+                  out.append(src[i:])
+                  break
+              if "fun " in src[max(0, c_idx - 10):c_idx]:
+                  out.append(src[i:c_idx + len(call_target)])
+                  i = c_idx + len(call_target)
+                  continue
 
-          insert_pos = src.rfind("@Composable", 0, idx)
-          if insert_pos == -1:
-              insert_pos = idx
+              out.append(src[i:c_idx])
+              k = c_idx + len(call_target)
+              c_depth = 1
+              in_s = False
+              esc = False
+              while k < n and c_depth > 0:
+                  ch = src[k]
+                  if in_s:
+                      if esc:
+                          esc = False
+                      elif ch == "\\":
+                          esc = True
+                      elif ch == '"':
+                          in_s = False
+                  else:
+                      if ch == '"':
+                          in_s = True
+                      elif ch == "(":
+                          c_depth += 1
+                      elif ch == ")":
+                          c_depth -= 1
+                  k += 1
 
-          new_src = (
-              src[:insert_pos]
-              + overload_fn
-              + src[insert_pos:start]
-              + trailing_sig
-              + src[j - 1:]
-          )
-          p.write_text(new_src, encoding="utf-8")
-          print("Added compatibility overload for PremiumButton successfully.")
+              inside = src[c_idx + len(call_target):k - 1]
+              # Check if inside has `{ ... }, true` or `{ ... }, false` at top level
+              top_args = []
+              buf = []
+              ad = 0
+              bd = 0
+              s_flag = False
+              e_flag = False
+              for ch in inside:
+                  if s_flag:
+                      buf.append(ch)
+                      if e_flag:
+                          e_flag = False
+                      elif ch == "\\":
+                          e_flag = True
+                      elif ch == '"':
+                          s_flag = False
+                  else:
+                      if ch == '"':
+                          s_flag = True
+                          buf.append(ch)
+                      elif ch == "(":
+                          ad += 1
+                          buf.append(ch)
+                      elif ch == ")":
+                          ad -= 1
+                          buf.append(ch)
+                      elif ch == "{":
+                          bd += 1
+                          buf.append(ch)
+                      elif ch == "}":
+                          bd -= 1
+                          buf.append(ch)
+                      elif ch == "," and ad == 0 and bd == 0:
+                          top_args.append("".join(buf).strip())
+                          buf = []
+                      else:
+                          buf.append(ch)
+              if buf:
+                  top_args.append("".join(buf).strip())
+
+              if len(top_args) >= 3 and top_args[-1] in ("true", "false") and top_args[-2].startswith("{"):
+                  bool_arg = top_args[-1]
+                  lam_arg = top_args[-2]
+                  rebuilt = ", ".join(top_args[:-2] + [f"secondary = {bool_arg}", f"onClick = {lam_arg}"])
+                  out.append(f"PremiumButton({rebuilt})")
+              else:
+                  out.append(src[c_idx:k])
+              i = k
+
+          p.write_text("".join(out), encoding="utf-8")
+          print("Fixed PremiumButton signature and positional bool/lambda calls cleanly.")
           EOF
 
       - name: Set up JDK 17
@@ -211,80 +280,4 @@ jobs:
         working-directory: ${{ steps.paths.outputs.root }}
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          [ -z "$KEYSTORE_PASSWORD" ] && exit 0
-          gradle bundleRelease
-
-      - name: Upload Debug APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: vynzo-debug-apk
-          path: "${{ steps.paths.outputs.root }}/app/build/outputs/apk/debug/*.apk"
-          retention-days: 14
-
-      - name: Upload Release AAB Artifact
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        uses: actions/upload-artifact@v4
-        with:
-          name: vynzo-release-aab
-          path: "${{ steps.paths.outputs.root }}/app/build/outputs/bundle/release/*.aab"
-          if-no-files-found: ignore
-          retention-days: 30
-
-  supabase-deploy:
-    name: Deploy Supabase Backend
-    needs: security-scan
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Extract zip archive & detect Supabase directory
-        id: backend
-        run: |
-          if ls *.zip 1> /dev/null 2>&1; then
-            for f in *.zip; do unzip -q -o "$f"; done
-          fi
-          if [ -d "backend/supabase" ]; then
-            PARENT_DIR="backend"
-          else
-            SUPABASE_DIR=$(find . -maxdepth 5 -type d -name "supabase" | head -n 1)
-            if [ -z "$SUPABASE_DIR" ]; then
-              echo "Error: Could not find supabase/ directory!"
-              ls -la
-              exit 1
-            fi
-            PARENT_DIR=$(dirname "$SUPABASE_DIR")
-          fi
-          echo "Detected Supabase parent dir: $PARENT_DIR"
-          echo "dir=$PARENT_DIR" >> "$GITHUB_OUTPUT"
-
-      - name: Setup Supabase CLI
-        uses: supabase/setup-cli@v1
-        with:
-          version: latest
-
-      - name: Verify SQL migrations and functions exist
-        working-directory: ${{ steps.backend.outputs.dir }}
-        run: |
-          ls -la supabase/migrations/
-          ls -la supabase/functions/
-
-      - name: Push DB Migrations & Deploy Edge Functions
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        working-directory: ${{ steps.backend.outputs.dir }}
-        env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-          SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
-        run: |
-          [ -z "$SUPABASE_ACCESS_TOKEN" ] && exit 0
-          supabase link --project-ref "$SUPABASE_PROJECT_ID"
-          supabase db push
-          supabase functions deploy vynzo-ai
-          supabase functions deploy vynzo-send-push
-          supabase functions deploy vynzo-retry-push
-          supabase functions deploy vynzo-turn-credentials
-          supabase functions deploy vynzo-delete-account
           
