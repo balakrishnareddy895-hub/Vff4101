@@ -115,27 +115,62 @@ jobs:
         working-directory: ${{ steps.paths.outputs.root }}
         run: |
           python3 - << 'EOF'
-          import re, pathlib
+          import pathlib
 
           p = pathlib.Path("app/src/main/java/com/vynzo/social/MainActivity.kt")
           src = p.read_text(encoding="utf-8")
 
-          # Move `onClick: () -> Unit` to the end of `fun PremiumButton(...)` parameters
-          # so trailing lambdas `PremiumButton(...) { ... }` match `onClick` automatically!
-          def reorder_params(match):
-              sig = match.group(1)
-              parts = [part.strip() for part in sig.split(",") if part.strip()]
-              onclick_parts = [x for x in parts if "onClick" in x]
-              other_parts = [x for x in parts if "onClick" not in x]
-              if onclick_parts:
-                  onclick_clean = onclick_parts[0].rstrip(",")
-                  new_sig = ", ".join(other_parts + [onclick_clean])
-                  return f"fun PremiumButton({new_sig})"
-              return match.group(0)
+          target = "fun PremiumButton("
+          idx = src.find(target)
+          if idx == -1:
+              raise RuntimeError("Could not find fun PremiumButton(")
 
-          fixed = re.sub(r"fun\s+PremiumButton\s*\(([^)]+)\)", reorder_params, src, count=1)
-          p.write_text(fixed, encoding="utf-8")
-          print("Updated fun PremiumButton signature so onClick is the trailing parameter.")
+          start = idx + len(target)
+          depth = 1
+          j = start
+          while j < len(src) and depth > 0:
+              if src[j] == "(":
+                  depth += 1
+              elif src[j] == ")":
+                  depth -= 1
+              j += 1
+
+          raw_params = src[start:j - 1]
+          print("BEFORE:", target + raw_params + ")")
+
+          # Split top-level parameters safely (ignoring commas inside nested parentheses)
+          params = []
+          cur = []
+          p_depth = 0
+          for ch in raw_params:
+              if ch == "(":
+                  p_depth += 1
+                  cur.append(ch)
+              elif ch == ")":
+                  p_depth -= 1
+                  cur.append(ch)
+              elif ch == "," and p_depth == 0:
+                  part = "".join(cur).strip()
+                  if part:
+                      params.append(part)
+                  cur = []
+              else:
+                  cur.append(ch)
+          last = "".join(cur).strip()
+          if last:
+              params.append(last)
+
+          onclick_params = [x for x in params if "onClick" in x]
+          other_params = [x for x in params if "onClick" not in x]
+
+          if not onclick_params:
+              raise RuntimeError("onClick parameter not found in PremiumButton signature")
+
+          new_sig = ", ".join(other_params + onclick_params)
+          print("AFTER :", target + new_sig + ")")
+
+          new_src = src[:start] + new_sig + src[j - 1:]
+          p.write_text(new_src, encoding="utf-8")
           EOF
 
       - name: Set up JDK 17
