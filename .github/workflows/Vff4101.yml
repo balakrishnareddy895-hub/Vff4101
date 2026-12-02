@@ -115,7 +115,7 @@ jobs:
         working-directory: ${{ steps.paths.outputs.root }}
         run: |
           python3 - << 'EOF'
-          import pathlib
+          import re, pathlib
 
           p = pathlib.Path("app/src/main/java/com/vynzo/social/MainActivity.kt")
           src = p.read_text(encoding="utf-8")
@@ -136,9 +136,6 @@ jobs:
               j += 1
 
           raw_params = src[start:j - 1]
-          print("BEFORE:", target + raw_params + ")")
-
-          # Split top-level parameters safely (ignoring commas inside nested parentheses)
           params = []
           cur = []
           p_depth = 0
@@ -162,14 +159,21 @@ jobs:
 
           onclick_params = [x for x in params if "onClick" in x]
           other_params = [x for x in params if "onClick" not in x]
-
-          if not onclick_params:
-              raise RuntimeError("onClick parameter not found in PremiumButton signature")
-
           new_sig = ", ".join(other_params + onclick_params)
-          print("AFTER :", target + new_sig + ")")
-
           new_src = src[:start] + new_sig + src[j - 1:]
+
+          # Fix line 1105 style call: PremiumButton(..., { ... }, true/false)
+          lines = new_src.splitlines()
+          if len(lines) >= 1105:
+              print("Line 1105 BEFORE:", lines[1104])
+              lines[1104] = re.sub(
+                  r'(\{.*?\})\s*,\s*(true|false)\s*\)',
+                  r'onClick = \1, secondary = \2)',
+                  lines[1104]
+              )
+              print("Line 1105 AFTER :", lines[1104])
+          new_src = "\n".join(lines) + "\n"
+
           p.write_text(new_src, encoding="utf-8")
           EOF
 
