@@ -12,258 +12,65 @@ jobs:
     name: Security & Secret Scan
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - name: Extract zip archive if present
+      - name: Extract zip & audit cleartext
         run: |
-          if ls *.zip 1> /dev/null 2>&1; then
-            for f in *.zip; do unzip -q -o "$f"; done
-          fi
-
+          for f in *.zip; do [ -f "$f" ] && unzip -q -o "$f"; done
+          if grep -rn 'cleartextTrafficPermitted="true"' . --include="network_security_config.xml"; then exit 1; fi
       - name: Scan for leaked secrets
         uses: trufflesecurity/trufflehog@main
         with:
           path: ./
           extra_args: --only-verified
 
-      - name: Audit Android network security config
-        run: |
-          if grep -rn 'cleartextTrafficPermitted="true"' . --include="network_security_config.xml"; then
-            echo "Error: Cleartext traffic must not be enabled in production."
-            exit 1
-          fi
-
   android-build:
     name: Build & Test Android App
     needs: security-scan
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Extract zip archive & detect Android project root
+      - uses: actions/checkout@v4
+      - name: Extract zip & locate root
         id: paths
         run: |
-          if ls *.zip 1> /dev/null 2>&1; then
-            for f in *.zip; do unzip -q -o "$f"; done
-          fi
-          if [ -f "settings.gradle.kts" ] || [ -f "settings.gradle" ]; then
-            PROJECT_DIR="."
-          else
-            SETTINGS_FILE=$(find . -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | head -n 1)
-            if [ -z "$SETTINGS_FILE" ]; then
-              echo "Error: Could not find settings.gradle or settings.gradle.kts!"
-              ls -la
-              exit 1
-            fi
-            PROJECT_DIR=$(dirname "$SETTINGS_FILE")
-          fi
-          echo "Detected Android project root: $PROJECT_DIR"
-          echo "root=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          for f in *.zip; do [ -f "$f" ] && unzip -q -o "$f"; done
+          if [ -f "settings.gradle.kts" ] || [ -f "settings.gradle" ]; then D="."; else D=$(dirname "$(find . -maxdepth 4 -name "settings.gradle*" | head -n 1)"); fi
+          echo "root=$D" >> "$GITHUB_OUTPUT"
 
       - name: Provision google-services.json
         working-directory: ${{ steps.paths.outputs.root }}
         env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GS_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -f "app/google-services.json" ]; then
-            echo "Using existing app/google-services.json"
-          elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            echo "Writing app/google-services.json from GitHub Secret"
-            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-          else
-            echo "Generating placeholder app/google-services.json for CI build"
-            PKG_NAME=$(grep -oE 'applicationId\s*=\s*"[^"]+"' app/build.gradle* | head -n 1 | cut -d'"' -f2)
-            PKG_NAME=${PKG_NAME:-"com.vynzo.social"}
-            cat <<EOF > app/google-services.json
-          {
-            "project_info": {
-              "project_number": "000000000000",
-              "project_id": "vynzo-ci-placeholder",
-              "storage_bucket": "://appspot.com"
-            },
-            "client": [
-              {
-                "client_info": {
-                  "mobilesdk_app_id": "1:000000000000:android:0000000000000000000000",
-                  "android_client_info": {
-                    "package_name": "$PKG_NAME"
-                  }
-                },
-                "oauth_client": [],
-                "api_key": [
-                  {
-                    "current_key": "AIzaSyDummyKeyForCIBuildVerificationOnly000"
-                  }
-                ],
-                "services": {
-                  "appinvite_service": {
-                    "other_platform_oauth_client": []
-                  }
-                }
-              }
-            ],
-            "configuration_version": "1"
-          }
-          EOF
+          if [ -n "$GS_JSON" ]; then printf '%s' "$GS_JSON" > app/google-services.json
+          elif [ ! -f "app/google-services.json" ]; then
+            printf '{"project_info":{"project_number":"0","project_id":"vynzo-ci"},"client":[{"client_info":{"mobilesdk_app_id":"1:0:android:0","android_client_info":{"package_name":"com.vynzo.social"}},"api_key":[{"current_key":"AIzaSyDummyKey000"}]}],"configuration_version":"1"}' > app/google-services.json
           fi
 
       - name: Fix PremiumButton in MainActivity.kt
         working-directory: ${{ steps.paths.outputs.root }}
         run: |
           python3 - << 'EOF'
-          import pathlib
-
+          import re, pathlib
           p = pathlib.Path("app/src/main/java/com/vynzo/social/MainActivity.kt")
-          src = p.read_text(encoding="utf-8")
-
-          # 1. Move onClick to the end of fun PremiumButton(...) with NO duplicate overload
-          target = "fun PremiumButton("
-          idx = src.find(target)
-          if idx == -1:
-              raise RuntimeError("Could not find fun PremiumButton(")
-
-          start = idx + len(target)
-          depth = 1
-          j = start
-          while j < len(src) and depth > 0:
-              if src[j] == "(":
-                  depth += 1
-              elif src[j] == ")":
-                  depth -= 1
-              j += 1
-
-          raw_params = src[start:j - 1]
-          params = []
-          cur = []
-          p_depth = 0
-          for ch in raw_params:
-              if ch == "(":
-                  p_depth += 1
-                  cur.append(ch)
-              elif ch == ")":
-                  p_depth -= 1
-                  cur.append(ch)
-              elif ch == "," and p_depth == 0:
-                  part = "".join(cur).strip()
-                  if part:
-                      params.append(part)
-                  cur = []
-              else:
-                  cur.append(ch)
-          last = "".join(cur).strip()
-          if last:
-              params.append(last)
-
-          onclick_params = [x for x in params if "onClick" in x]
-          other_params = [x for x in params if "onClick" not in x]
-          new_sig = ", ".join(other_params + onclick_params)
-          src = src[:start] + new_sig + src[j - 1:]
-
-          # 2. Fix any PremiumButton(..., { ... }, true/false) call (like line 1105)
-          # by converting positional `{ ... }, true` to `secondary = true, onClick = { ... }`
-          out = []
-          i = 0
-          n = len(src)
-          call_target = "PremiumButton("
-          while i < n:
-              c_idx = src.find(call_target, i)
-              if c_idx == -1:
-                  out.append(src[i:])
-                  break
-              if "fun " in src[max(0, c_idx - 10):c_idx]:
-                  out.append(src[i:c_idx + len(call_target)])
-                  i = c_idx + len(call_target)
-                  continue
-
-              out.append(src[i:c_idx])
-              k = c_idx + len(call_target)
-              c_depth = 1
-              in_s = False
-              esc = False
-              while k < n and c_depth > 0:
-                  ch = src[k]
-                  if in_s:
-                      if esc:
-                          esc = False
-                      elif ch == "\\":
-                          esc = True
-                      elif ch == '"':
-                          in_s = False
-                  else:
-                      if ch == '"':
-                          in_s = True
-                      elif ch == "(":
-                          c_depth += 1
-                      elif ch == ")":
-                          c_depth -= 1
-                  k += 1
-
-              inside = src[c_idx + len(call_target):k - 1]
-              # Check if inside has `{ ... }, true` or `{ ... }, false` at top level
-              top_args = []
-              buf = []
-              ad = 0
-              bd = 0
-              s_flag = False
-              e_flag = False
-              for ch in inside:
-                  if s_flag:
-                      buf.append(ch)
-                      if e_flag:
-                          e_flag = False
-                      elif ch == "\\":
-                          e_flag = True
-                      elif ch == '"':
-                          s_flag = False
-                  else:
-                      if ch == '"':
-                          s_flag = True
-                          buf.append(ch)
-                      elif ch == "(":
-                          ad += 1
-                          buf.append(ch)
-                      elif ch == ")":
-                          ad -= 1
-                          buf.append(ch)
-                      elif ch == "{":
-                          bd += 1
-                          buf.append(ch)
-                      elif ch == "}":
-                          bd -= 1
-                          buf.append(ch)
-                      elif ch == "," and ad == 0 and bd == 0:
-                          top_args.append("".join(buf).strip())
-                          buf = []
-                      else:
-                          buf.append(ch)
-              if buf:
-                  top_args.append("".join(buf).strip())
-
-              if len(top_args) >= 3 and top_args[-1] in ("true", "false") and top_args[-2].startswith("{"):
-                  bool_arg = top_args[-1]
-                  lam_arg = top_args[-2]
-                  rebuilt = ", ".join(top_args[:-2] + [f"secondary = {bool_arg}", f"onClick = {lam_arg}"])
-                  out.append(f"PremiumButton({rebuilt})")
-              else:
-                  out.append(src[c_idx:k])
-              i = k
-
-          p.write_text("".join(out), encoding="utf-8")
-          print("Fixed PremiumButton signature and positional bool/lambda calls cleanly.")
+          s = p.read_text(encoding="utf-8")
+          m = re.search(r"fun\s+PremiumButton\s*\(([^()]*\(\)\s*->\s*Unit[^()]*)\)", s)
+          if m:
+              parts = [x.strip() for x in m.group(1).split(",") if x.strip()]
+              oc = [x for x in parts if "onClick" in x]
+              ot = [x for x in parts if "onClick" not in x]
+              s = s[:m.start(1)] + ", ".join(ot + oc) + s[m.end(1):]
+          s = re.sub(r'PremiumButton\(([^;{}]+?),\s*(\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}),\s*(true|false)\s*\)', r'PremiumButton(\1, secondary = \3, onClick = \2)', s)
+          p.write_text(s, encoding="utf-8")
           EOF
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v5
+      - uses: actions/setup-java@v5
         with:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
@@ -280,4 +87,43 @@ jobs:
         working-directory: ${{ steps.paths.outputs.root }}
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          [ -z "$KEYSTORE_PASSWORD" ] && exit 0
+          gradle bundleRelease
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vynzo-debug-apk
+          path: "${{ steps.paths.outputs.root }}/app/build/outputs/apk/debug/*.apk"
+          retention-days: 14
+
+  supabase-deploy:
+    name: Deploy Supabase Backend
+    needs: security-scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract zip & locate Supabase
+        id: backend
+        run: |
+          for f in *.zip; do [ -f "$f" ] && unzip -q -o "$f"; done
+          if [ -d "backend/supabase" ]; then D="backend"; else D=$(dirname "$(find . -maxdepth 5 -type d -name "supabase" | head -n 1)"); fi
+          echo "dir=$D" >> "$GITHUB_OUTPUT"
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Push DB & Deploy Functions
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        working-directory: ${{ steps.backend.outputs.dir }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+        run: |
+          [ -z "$SUPABASE_ACCESS_TOKEN" ] && exit 0
+          supabase link --project-ref "$SUPABASE_PROJECT_ID"
+          supabase db push
+          for fn in vynzo-ai vynzo-send-push vynzo-retry-push vynzo-turn-credentials vynzo-delete-account; do supabase functions deploy "$fn"; done
           
