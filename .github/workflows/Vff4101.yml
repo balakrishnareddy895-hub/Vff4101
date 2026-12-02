@@ -111,67 +111,31 @@ jobs:
           EOF
           fi
 
-      - name: Patch PremiumButton trailing lambdas in MainActivity.kt
+      - name: Fix PremiumButton parameter order in MainActivity.kt
         working-directory: ${{ steps.paths.outputs.root }}
         run: |
           python3 - << 'EOF'
-          import pathlib
+          import re, pathlib
 
           p = pathlib.Path("app/src/main/java/com/vynzo/social/MainActivity.kt")
           src = p.read_text(encoding="utf-8")
 
-          out = []
-          i = 0
-          n = len(src)
-          target = "PremiumButton("
-          while i < n:
-              idx = src.find(target, i)
-              if idx == -1:
-                  out.append(src[i:])
-                  break
-              prefix = src[max(0, idx-10):idx]
-              if "fun " in prefix:
-                  out.append(src[i:idx + len(target)])
-                  i = idx + len(target)
-                  continue
+          # Move `onClick: () -> Unit` to the end of `fun PremiumButton(...)` parameters
+          # so trailing lambdas `PremiumButton(...) { ... }` match `onClick` automatically!
+          def reorder_params(match):
+              sig = match.group(1)
+              parts = [part.strip() for part in sig.split(",") if part.strip()]
+              onclick_parts = [x for x in parts if "onClick" in x]
+              other_parts = [x for x in parts if "onClick" not in x]
+              if onclick_parts:
+                  onclick_clean = onclick_parts[0].rstrip(",")
+                  new_sig = ", ".join(other_parts + [onclick_clean])
+                  return f"fun PremiumButton({new_sig})"
+              return match.group(0)
 
-              out.append(src[i:idx])
-              j = idx + len(target)
-              depth = 1
-              in_str = False
-              esc = False
-              while j < n and depth > 0:
-                  ch = src[j]
-                  if in_str:
-                      if esc:
-                          esc = False
-                      elif ch == "\\":
-                          esc = True
-                      elif ch == '"':
-                          in_str = False
-                  else:
-                      if ch == '"':
-                          in_str = True
-                      elif ch == "(":
-                          depth += 1
-                      elif ch == ")":
-                          depth -= 1
-                  j += 1
-
-              k = j
-              while k < n and src[k] in " \t\r\n":
-                  k += 1
-
-              call_inside = src[idx + len(target):j - 1]
-              if k < n and src[k] == "{" and "onClick" not in call_inside:
-                  out.append(f"PremiumButton({call_inside}, onClick = {{")
-                  i = k + 1
-              else:
-                  out.append(src[idx:j])
-                  i = j
-
-          p.write_text("".join(out), encoding="utf-8")
-          print("Successfully converted all trailing PremiumButton lambdas to named onClick = { ... }")
+          fixed = re.sub(r"fun\s+PremiumButton\s*\(([^)]+)\)", reorder_params, src, count=1)
+          p.write_text(fixed, encoding="utf-8")
+          print("Updated fun PremiumButton signature so onClick is the trailing parameter.")
           EOF
 
       - name: Set up JDK 17
