@@ -117,33 +117,16 @@ jobs:
       - name: Patch PremiumButton trailing lambdas in MainActivity.kt
         working-directory: ${{ steps.paths.outputs.root }}
         run: |
-          python3 - << 'EOF'
+          python3 -c '
           import re, pathlib
-
           p = pathlib.Path("app/src/main/java/com/vynzo/social/MainActivity.kt")
           src = p.read_text(encoding="utf-8")
-
-          fixed = re.sub(
-              r'PremiumButton\(\s*([^,()]+?)\s*,\s*(?!onClick\s*=)([^{}()]+?)\s*\)\s*\{',
-              r'PremiumButton(\1, secondary = \2, onClick = {',
-              src
-          )
-          fixed = re.sub(
-              r'PremiumButton\(([^()]*?secondary\s*=[^()]*?)\)\s*\{',
-              r'PremiumButton(\1, onClick = {',
-              fixed
-          )
+          fixed = re.sub(r"PremiumButton\(\s*([^,()]+?)\s*,\s*(?!onClick\s*=)([^{}()]+?)\s*\)\s*\{", r"PremiumButton(\1, secondary = \2, onClick = {", src)
+          fixed = re.sub(r"PremiumButton\(([^()]*?secondary\s*=[^()]*?)\)\s*\{", r"PremiumButton(\1, onClick = {", fixed)
           fixed = fixed.replace("secondary = secondary =", "secondary =")
-
-          if fixed != src:
-              p.write_text(fixed, encoding="utf-8")
-              print("Patched PremiumButton trailing lambdas successfully.")
-          else:
-              lines = src.splitlines()
-              for idx in:
-                  if idx <= len(lines):
-                      print(f"Line {idx}: {lines[idx-1]}")
-          EOF
+          p.write_text(fixed, encoding="utf-8")
+          print("Patched MainActivity.kt successfully")
+          '
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -285,4 +268,11 @@ jobs:
           echo "script=$FEED_SCRIPT" >> "$GITHUB_OUTPUT"
 
       - name: Run k6 loadtest/feed.js
-      
+        if: steps.k6.outputs.has_url == 'true' && steps.k6.outputs.script != ''
+        uses: grafana/k6-action@v0.3.1
+        with:
+          filename: ${{ steps.k6.outputs.script }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          
