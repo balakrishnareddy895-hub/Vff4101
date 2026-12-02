@@ -111,11 +111,11 @@ jobs:
           EOF
           fi
 
-      - name: Fix PremiumButton parameter order in MainActivity.kt
+      - name: Fix PremiumButton overloads in MainActivity.kt
         working-directory: ${{ steps.paths.outputs.root }}
         run: |
           python3 - << 'EOF'
-          import re, pathlib
+          import pathlib
 
           p = pathlib.Path("app/src/main/java/com/vynzo/social/MainActivity.kt")
           src = p.read_text(encoding="utf-8")
@@ -159,22 +159,35 @@ jobs:
 
           onclick_params = [x for x in params if "onClick" in x]
           other_params = [x for x in params if "onClick" not in x]
-          new_sig = ", ".join(other_params + onclick_params)
-          new_src = src[:start] + new_sig + src[j - 1:]
 
-          # Fix line 1105 style call: PremiumButton(..., { ... }, true/false)
-          lines = new_src.splitlines()
-          if len(lines) >= 1105:
-              print("Line 1105 BEFORE:", lines[1104])
-              lines[1104] = re.sub(
-                  r'(\{.*?\})\s*,\s*(true|false)\s*\)',
-                  r'onClick = \1, secondary = \2)',
-                  lines[1104]
-              )
-              print("Line 1105 AFTER :", lines[1104])
-          new_src = "\n".join(lines) + "\n"
+          # Trailing-onClick signature (fixes lines 935..1233)
+          trailing_sig = ", ".join(other_params + onclick_params)
+          # Original-onClick overload (delegates to trailing-onClick so line 1105 also compiles!)
+          orig_names = []
+          for part in other_params:
+              name = part.split(":")[0].strip()
+              orig_names.append(f"{name} = {name}")
+          overload_fn = (
+              f"@Composable\n"
+              f"fun PremiumButton({raw_params}) {{\n"
+              f"    PremiumButton({', '.join(orig_names)}, onClick = onClick)\n"
+              f"}}\n\n"
+          )
 
+          # Insert overload right before @Composable fun PremiumButton
+          insert_pos = src.rfind("@Composable", 0, idx)
+          if insert_pos == -1:
+              insert_pos = idx
+
+          new_src = (
+              src[:insert_pos]
+              + overload_fn
+              + src[insert_pos:start]
+              + trailing_sig
+              + src[j - 1:]
+          )
           p.write_text(new_src, encoding="utf-8")
+          print("Added compatibility overload for PremiumButton successfully.")
           EOF
 
       - name: Set up JDK 17
@@ -275,12 +288,4 @@ jobs:
           if [ -n "$SUPABASE_ACCESS_TOKEN" ]; then
             supabase link --project-ref "$SUPABASE_PROJECT_ID"
             supabase db push
-            supabase functions deploy vynzo-ai
-            supabase functions deploy vynzo-send-push
-            supabase functions deploy vynzo-retry-push
-            supabase functions deploy vynzo-turn-credentials
-            supabase functions deploy vynzo-delete-account
-          else
-            echo "SUPABASE_ACCESS_TOKEN secret not set; skipping Supabase deployment."
-          fi
-          
+            
