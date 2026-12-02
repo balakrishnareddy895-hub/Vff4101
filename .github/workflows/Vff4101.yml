@@ -160,9 +160,7 @@ jobs:
           onclick_params = [x for x in params if "onClick" in x]
           other_params = [x for x in params if "onClick" not in x]
 
-          # Trailing-onClick signature (fixes lines 935..1233)
           trailing_sig = ", ".join(other_params + onclick_params)
-          # Original-onClick overload (delegates to trailing-onClick so line 1105 also compiles!)
           orig_names = []
           for part in other_params:
               name = part.split(":")[0].strip()
@@ -174,7 +172,6 @@ jobs:
               f"}}\n\n"
           )
 
-          # Insert overload right before @Composable fun PremiumButton
           insert_pos = src.rfind("@Composable", 0, idx)
           if insert_pos == -1:
               insert_pos = idx
@@ -288,4 +285,10 @@ jobs:
           if [ -n "$SUPABASE_ACCESS_TOKEN" ]; then
             supabase link --project-ref "$SUPABASE_PROJECT_ID"
             supabase db push
-            
+            supabase functions deploy vynzo-ai
+            supabase functions deploy vynzo-send-push
+            supabase functions deploy vynzo-retry-push
+            supabase functions deploy vynzo-turn-credentials
+            supabase functions deploy vynzo-delete-account
+          else
+          
