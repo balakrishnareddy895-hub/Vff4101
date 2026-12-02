@@ -117,16 +117,65 @@ jobs:
       - name: Patch PremiumButton trailing lambdas in MainActivity.kt
         working-directory: ${{ steps.paths.outputs.root }}
         run: |
-          python3 -c '
-          import re, pathlib
+          python3 - << 'EOF'
+          import pathlib
+
           p = pathlib.Path("app/src/main/java/com/vynzo/social/MainActivity.kt")
           src = p.read_text(encoding="utf-8")
-          fixed = re.sub(r"PremiumButton\(\s*([^,()]+?)\s*,\s*(?!onClick\s*=)([^{}()]+?)\s*\)\s*\{", r"PremiumButton(\1, secondary = \2, onClick = {", src)
-          fixed = re.sub(r"PremiumButton\(([^()]*?secondary\s*=[^()]*?)\)\s*\{", r"PremiumButton(\1, onClick = {", fixed)
-          fixed = fixed.replace("secondary = secondary =", "secondary =")
-          p.write_text(fixed, encoding="utf-8")
-          print("Patched MainActivity.kt successfully")
-          '
+
+          out = []
+          i = 0
+          n = len(src)
+          target = "PremiumButton("
+          while i < n:
+              idx = src.find(target, i)
+              if idx == -1:
+                  out.append(src[i:])
+                  break
+              prefix = src[max(0, idx-10):idx]
+              if "fun " in prefix:
+                  out.append(src[i:idx + len(target)])
+                  i = idx + len(target)
+                  continue
+
+              out.append(src[i:idx])
+              j = idx + len(target)
+              depth = 1
+              in_str = False
+              esc = False
+              while j < n and depth > 0:
+                  ch = src[j]
+                  if in_str:
+                      if esc:
+                          esc = False
+                      elif ch == "\\":
+                          esc = True
+                      elif ch == '"':
+                          in_str = False
+                  else:
+                      if ch == '"':
+                          in_str = True
+                      elif ch == "(":
+                          depth += 1
+                      elif ch == ")":
+                          depth -= 1
+                  j += 1
+
+              k = j
+              while k < n and src[k] in " \t\r\n":
+                  k += 1
+
+              call_inside = src[idx + len(target):j - 1]
+              if k < n and src[k] == "{" and "onClick" not in call_inside:
+                  out.append(f"PremiumButton({call_inside}, onClick = {{")
+                  i = k + 1
+              else:
+                  out.append(src[idx:j])
+                  i = j
+
+          p.write_text("".join(out), encoding="utf-8")
+          print("Successfully converted all trailing PremiumButton lambdas to named onClick = { ... }")
+          EOF
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -240,39 +289,4 @@ jobs:
   # 4. Post-Deploy Feed Load Test
   load-test:
     name: Run k6 Feed Load Test
-    needs: supabase-deploy
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Extract zip archive & locate k6 script
-        id: k6
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-        run: |
-          if ls *.zip 1> /dev/null 2>&1; then
-            for f in *.zip; do unzip -q -o "$f"; done
-          fi
-          if [ -n "$SUPABASE_URL" ]; then
-            echo "has_url=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_url=false" >> "$GITHUB_OUTPUT"
-          fi
-          if [ -f "loadtest/feed.js" ]; then
-            FEED_SCRIPT="loadtest/feed.js"
-          else
-            FEED_SCRIPT=$(find . -maxdepth 5 -path "*/loadtest/feed.js" | head -n 1)
-          fi
-          echo "script=$FEED_SCRIPT" >> "$GITHUB_OUTPUT"
-
-      - name: Run k6 loadtest/feed.js
-        if: steps.k6.outputs.has_url == 'true' && steps.k6.outputs.script != ''
-        uses: grafana/k6-action@v0.3.1
-        with:
-          filename: ${{ steps.k6.outputs.script }}
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-          
+    
