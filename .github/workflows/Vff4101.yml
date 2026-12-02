@@ -61,8 +61,14 @@ jobs:
               oc = [x for x in parts if "onClick" in x]
               ot = [x for x in parts if "onClick" not in x]
               s = s[:m.start(1)] + ", ".join(ot + oc) + s[m.end(1):]
-          s = re.sub(r'PremiumButton\(([^;{}]+?),\s*(\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}),\s*(true|false)\s*\)', r'PremiumButton(\1, secondary = \3, onClick = \2)', s)
-          p.write_text(s, encoding="utf-8")
+          lines = s.splitlines()
+          L = lines[1104]
+          b_idx = L.find("{")
+          e_idx = L.rfind("}")
+          tail = L[e_idx+1:]
+          b_val = "true" if "true" in tail else "false"
+          lines[1104] = L[:b_idx] + f"secondary = {b_val}, onClick = " + L[b_idx:e_idx+1] + ")"
+          p.write_text("\n".join(lines) + "\n", encoding="utf-8")
           EOF
 
       - uses: actions/setup-java@v5
