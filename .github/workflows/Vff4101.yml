@@ -45,7 +45,7 @@ jobs:
         run: |
           if [ -n "$GS_JSON" ]; then printf '%s' "$GS_JSON" > app/google-services.json
           elif [ ! -f "app/google-services.json" ]; then
-            printf '{"project_info":{"project_number":"0","project_id":"vynzo-ci"},"client":[{"client_info":{"mobilesdk_app_id":"1:0:android:0","android_client_info":{"package_name":"com.vynzo.social"}},"api_key":[{"current_key":"AIzaSyDummyKey000"}]}],"configuration_version":"1"}' > app/google-services.json
+            printf '{"project_info":{"project_number":"0","project_id":"vynzo-ci"},"client":[{"client_info":{"mobilesdk_app_id":"1:0:android:0","android_client_info":{"package_name":"com.vynzo.social.app"}},"api_key":[{"current_key":"AIzaSyDummyKey000"}]}],"configuration_version":"1"}' > app/google-services.json
           fi
 
       - name: Fix PremiumButton in MainActivity.kt
