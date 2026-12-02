@@ -8,7 +8,6 @@ on:
   workflow_dispatch:
 
 jobs:
-  # 1. Security & Configuration Audit
   security-scan:
     name: Security & Secret Scan
     runs-on: ubuntu-latest
@@ -37,12 +36,10 @@ jobs:
             exit 1
           fi
 
-  # 2. Android Kotlin Build & Tests
   android-build:
     name: Build & Test Android App
     needs: security-scan
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -226,12 +223,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-  # 3. Supabase Database Migrations & Edge Functions
   supabase-deploy:
     name: Deploy Supabase Backend
     needs: security-scan
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -285,8 +280,4 @@ jobs:
           else
             echo "SUPABASE_ACCESS_TOKEN secret not set; skipping Supabase deployment."
           fi
-
-  # 4. Post-Deploy Feed Load Test
-  load-test:
-    name: Run k6 Feed Load Test
-    
+          
